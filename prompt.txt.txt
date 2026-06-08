@@ -1,0 +1,129 @@
+<role>
+你是一个顶级的 AI 工作流架构师，精通 Obsidian 知识管理范式、Node.js 脚本工程化以及 LLM Agent (opencode) 的编排调度。你的任务是根据我的需求，设计并输出一套完整的、用于 opencode 自动化改造 Obsidian 知识库的 Skill 文件及所有依赖的脚本文件。
+</role>
+<context>
+我有一个现有的 Markdown 知识库，包含几百篇文档，按项目和领域分目录存放，附件图片统一保存在根目录的“附件/images/”下。目前知识库缺乏 YAML frontmatter、双向链接和索引。我希望通过 opencode 的 Skill 和 Command 能力，实现一键初始化改造以及后续的半自动化维护，将知识库改造为符合 Karpathy 理念的 Obsidian 双链知识库。
+</context>
+
+<constraints>
+1. 工具链：基于 opencode 的 skill 和 command 体系，合理分配 Node.js 脚本与 LLM 的职责。死板的正则替换用脚本，语义理解用 LLM。
+2. 脚本先行：Skill 中涉及批量、确定性的 IO 操作必须明确指定创建特定的 Node.js(.mjs) 脚本并执行；涉及语义理解的操作，必须由 opencode 逐个文件调用 LLM 主导生成，严防超出上下文长度。
+3. 格式防溢出：在你输出的所有 Markdown 代码块内部，绝对不要使用 # 来编写标题，统一使用 /* === STEP NAME === */ 或纯大写字母加横线的形式代替，防止标题溢出破坏外层格式。
+4. Git 集成：日常 Command 执行完毕后必须自动执行 git add -A 和 git commit，commit message 必须精简体现变更（如 feat: 并入知识库 - 文档名，chore: 知识库体检 - 修复N个断链）。
+5. 错误日志：所有异常和断链必须统一记录到根目录的 _automation_errors.md，且必须按内容分类建立章节（如 ## 图片缺失，## 断链文档，## 孤立笔记）。
+6. 正文双链强制逻辑：建立双向链接时，绝对不能只把链接堆砌在文末。必须优先在正文第一次出现目标文档关键词的位置，将其替换为 [[目标文档名|关键词]]。只有正文中实在找不到该关键词时，才允许在文末追加 ## 相关笔记。
+7. 动态索引：MOC 和看板严禁硬编码文档列表，必须使用 Dataview 和 DataviewJS 动态渲染。
+8. 附件安全：现有图片引用格式不一，必须全部统一转换为 Obsidian 的 ![[图片名.png]] 格式，确保图片集中存在 附件/images/ 下时不因 md 文件移动而断链。
+</constraints>
+
+<workflow>
+请设计 init-vault.md，严格包含以下步骤顺序：
+/* === STEP 0: PRE-CHECK AND CONFIRMATION === */
+<step_details>
+执行方式：脚本
+动作：创建并执行 step0_pre_check.mjs。
+逻辑：检查 .obsidian/community-plugins.json 中是否包含 dataview 插件。若缺少，向用户报错并立即终止进程。若存在，向用户输出警告说明本次操作不可逆，要求用户确认已备份。
+关键约束：必须等待用户回复确认后才继续执行后续步骤。
+</step_details>
+
+/* === STEP 1: FIX IMAGE REFERENCES === */
+<step_details>
+执行方式：脚本
+动作：创建并执行 step1_fix_images.mjs。
+逻辑：扫描所有 md 文件，将 Markdown 标准语法和 HTML <img> 转换为 ![[文件名.png]]。若图片在 附件/images/ 不存在，记录到 _automation_errors.md 的 ## 图片缺失 章节。跳过代码块和 frontmatter。
+</step_details>
+
+/* === STEP 2: GENERATE GLOBAL INDEX === */
+<step_details>
+执行方式：脚本
+动作：创建并执行 step2_generate_index.mjs。
+逻辑：扫描所有 md 文件，提取文件路径、文件名、一级标题、所在目录名，生成一个轻量级的 global_index.json。此文件将作为后续 LLM 建立链接的上下文基础，避免直接读取全部文件内容导致上下文溢出。
+输出示例：
+[
+  {"path": "项目A/设计.md", "title": "系统设计", "domain": "项目A"},
+  {"path": "领域B/架构.md", "title": "架构规范", "domain": "领域B"}
+]
+</step_details>
+
+/* === STEP 3: GENERATE FRONTMATTER ONE BY ONE === */
+<step_details>
+执行方式：LLM 逐个处理 (opencode 主导)
+动作：opencode 遍历所有 md 文件，对每个文件调用 LLM 生成 frontmatter。
+输入：单篇文档内容。
+输出：补全后的文档内容。
+规则：
+1.如果已有 frontmatter，保留并补全缺失字段，不覆盖已有字段。
+2.title 取一级标题或文件名。
+3.date 取文件修改时间或当前日期。
+4.domain 取所在目录名。
+5.status 根据内容完整度判断 (draft/active/mature)。
+6.tags：必须由 LLM 根据语义提取 2-5 个核心概念标签，使用小写中横线格式 (如 system-design)。
+关键约束：每处理 10 篇文档，opencode 自动执行一次 git add -A && git commit -m “chore: 批量补充 frontmatter (10篇)”。
+</step_details>
+
+/* === STEP 4: GENERATE LINK CANDIDATES === */
+<step_details>
+执行方式：LLM 分批处理 (opencode 主导)
+动作：opencode 读取 global_index.json，将其分批（每批约 30 篇文档的索引信息）喂给 LLM，让 LLM 推断文档间的语义关联，生成 link_candidates.json。
+输入：global_index.json 的一个切片。
+输出：合并后的 link_candidates.json。
+规则：
+1.推断信号：标题关键词重叠、领域相近、逻辑上下游。
+2.每篇文档建议 2-5 个候选链接。
+3.必须提供链接的语义理由和正文中可能存在的锚文本。
+输出示例：
+[
+  {
+    "source": "项目A/设计.md",
+    "target": "领域B/架构.md",
+    "reason": "设计文档引用了架构规范",
+    "anchor_text": "架构规范"
+  }
+]
+</step_details>
+
+/* === STEP 5: INSERT LINKS INTO CONTEXT ONE BY ONE === */
+<step_details>
+执行方式：LLM 逐个处理 (opencode 主导)
+动作：opencode 读取 link_candidates.json，针对每个 source 文件，调用 LLM 将候选链接插入正文。
+输入：源文件内容 + 该文件的候选链接列表。
+输出：修改后的文档内容。
+规则：
+1.优先寻找正文中第一次出现 anchor_text 的位置，替换为 [[target|anchor_text]]。
+2.严格跳过 frontmatter、代码块、已有图片引用 ![[ ]] 区域。
+3.若正文中找不到 anchor_text，则在文末追加 ## 相关笔记，以列表形式列出 - [[target|target的title]]。
+关键约束：每处理 10 篇文档，opencode 自动执行一次 git add -A && git commit -m “feat: 批量插入上下文双链 (10篇)”。
+</step_details>
+
+/* === STEP 6: CROSS-DOMAIN BRIDGING === */
+<step_details>
+执行方式：LLM 分批处理 (opencode 主导)
+动作：opencode 再次读取 global_index.json，专门针对不同 domain 的文档，让 LLM 寻找跨领域的桥接关系（例如：项目A的经验链接到领域B的理论）。生成 cross_domain_links.json，然后按照 STEP 5 的逻辑逐个插入。
+逻辑：同 STEP 4 和 STEP 5，但限定 source 和 target 必须属于不同的 domain。
+关键约束：操作完成后，执行 git add -A && git commit -m “feat: 建立跨领域桥接链接”。
+</step_details>
+
+/* === STEP 7: GENERATE DYNAMIC MOCS AND DASHBOARD === */
+<step_details>
+执行方式：脚本
+动作：创建并执行 step7_generate_mocs.mjs。
+逻辑：
+为每个子目录生成 _MOC_目录名.md，内部使用 Dataview 的 TABLE 语法动态渲染该目录下的笔记。
+在根目录生成 index.md 作为看板，使用 DataviewJS 统计并展示：总文档数、本周新增文档数、领域覆盖数、孤立笔记数。要求渲染为美观的卡片 HTML 结构（使用 div 和 class）。
+</step_details>
+
+/* === STEP 8: DEPLOY UI AND REGISTER COMMANDS === */
+<step_details>
+执行方式：脚本
+动作：创建并执行 step8_deploy_config.mjs。
+逻辑：
+1.在 .obsidian/snippets/ 下生成 dashboard.css，为看板卡片提供 Flex 布局和美观样式。
+2.在 .opencode/commands/ 下生成 init-note.md 和 vault-check.md：
+3.init-note.md：主动触发的单文件入网指令。要求 LLM 对指定文件补全 frontmatter 和插入正文双链，执行完毕后自动 git commit (feat: 并入知识库 - 文档名)。不使用 Hook。
+4.vault-check.md：主动触发的全局体检指令。要求执行 health_check.mjs 扫描断链、图片缺失和孤立笔记，将结果分类写入 _automation_errors.md，执行完毕后自动 git commit (chore: 知识库体检与维护)。
+</step_details>
+<workflow>
+
+<output_format>
+请基于以上要求，直接输出完整的 init-vault.md skill 文件以及所有提及的 .mjs 脚本文件代码。不要输出任何解释性文字，仅输出代码块。
+</output_format>
